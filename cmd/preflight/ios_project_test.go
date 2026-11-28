@@ -68,6 +68,53 @@ func TestMatchIOSSigningTargetsReportsExtensionWithoutProfile(t *testing.T) {
 	}
 }
 
+func TestStoreSigningIncludesExpoWidget(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "store-build", "expo-widget.pbxproj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	targets, err := parsePBXNativeTargets(content, "Release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := []storeBuildIOSTarget{
+		{TargetName: "ForgeGraph", BundleID: "com.gmacko.forgegraph", ProfileUUID: "APP-PROFILE"},
+		{TargetName: "DeliveryActivity", BundleID: "com.gmacko.forgegraph.deliveryactivity", ProfileUUID: "WIDGET-PROFILE"},
+	}
+	if _, missing := matchIOSSigningTargets(targets, plan[:1]); len(missing) != 1 || missing[0] != plan[1].BundleID {
+		t.Fatalf("missing widget profile should report %s, got %v", plan[1].BundleID, missing)
+	}
+	matched, missing := matchIOSSigningTargets(targets, plan)
+	if len(matched) != 2 || len(missing) != 0 {
+		t.Fatalf("expected both app and widget profiles to match: matched %v, missing %v", matched, missing)
+	}
+	patched, err := patchIOSProjectForStoreSigning(content, targets, matched, "Release", "TEAM123456", "", "1.0.1", "61")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for configID, profile := range map[string]string{
+		"13B07F951A680F5B00A75B9A": plan[0].ProfileUUID,
+		"XXFCDB89CD47B2635E8A01XX": plan[1].ProfileUUID,
+	} {
+		settings := pbxBuildSettingsBody(t, patched, configID)
+		for key, want := range map[string]string{
+			"CODE_SIGN_STYLE":                "Manual",
+			"PROVISIONING_PROFILE_SPECIFIER": profile,
+			"CURRENT_PROJECT_VERSION":        "61",
+			"MARKETING_VERSION":              "1.0.1",
+		} {
+			if got := pbxTopLevelValue(settings, key); got != want {
+				t.Errorf("%s %s = %q, want %q", configID, key, got, want)
+			}
+		}
+	}
+	debug := pbxBuildSettingsBody(t, patched, "XX7A227E49839B2CA1721FXX")
+	if pbxTopLevelValue(debug, "CODE_SIGN_STYLE") != "Automatic" || pbxTopLevelValue(debug, "CURRENT_PROJECT_VERSION") != "61" {
+		t.Errorf("unexpected widget Debug settings: %s", debug)
+	}
+}
+
 func TestPatchIOSProjectForStoreSigningSetsManualSigningPerTarget(t *testing.T) {
 	content := readStoreFixture(t)
 	targets, err := parsePBXNativeTargets(content, "Release")

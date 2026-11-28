@@ -1,0 +1,64 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 77;
+	objects = {
+		13B07F861A680F5B00A75B9A /* ForgeGraph */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 13B07F931A680F5B00A75B9A;
+			name = ForgeGraph;
+			productType = "com.apple.product-type.application";
+		};
+		XXF78DF8BE407EB5536225XX /* DeliveryActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = XX61FD759C58E568757C95XX;
+			name = DeliveryActivity;
+			productType = "com.apple.product-type.app-extension";
+		};
+		13B07F931A680F5B00A75B9A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				13B07F951A680F5B00A75B9A /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		XX61FD759C58E568757C95XX = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				XX7A227E49839B2CA1721FXX /* Debug */,
+				XXFCDB89CD47B2635E8A01XX /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		13B07F951A680F5B00A75B9A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 60;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gmacko.forgegraph;
+			};
+			name = Release;
+		};
+		XX7A227E49839B2CA1721FXX /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gmacko.forgegraph.deliveryactivity;
+			};
+			name = Debug;
+		};
+		XXFCDB89CD47B2635E8A01XX /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gmacko.forgegraph.deliveryactivity;
+			};
+			name = Release;
+		};
+	};
+}
