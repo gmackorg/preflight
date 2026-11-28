@@ -169,13 +169,20 @@ func pbxQuote(value string) string {
 	return `"` + escaped + `"`
 }
 
+// Xcode uses 24 hex digits. @bacons/apple-targets wraps 20 hex digits in XX.
+const pbxObjectIDPattern = `(?:[[:xdigit:]]{24}|XX[[:xdigit:]]{20}XX)`
+
+var (
+	pbxNativeTargetDefinition = regexp.MustCompile(`(?m)^[ \t]*(` + pbxObjectIDPattern + `)(?:[ \t]*/\*[^*]*\*/)?[ \t]*=[ \t]*\{[ \t]*\n?[ \t]*isa = PBXNativeTarget;`)
+	pbxObjectIDToken          = regexp.MustCompile(`\b` + pbxObjectIDPattern + `\b`)
+)
+
 // parsePBXNativeTargets lists the project's native targets with their
 // configuration ids and the bundle id / Info.plist of the configuration the
 // archive builds (Release unless the build profile names another one).
 func parsePBXNativeTargets(content string, configuration string) ([]pbxNativeTarget, error) {
-	isa := regexp.MustCompile(`(?m)^[ \t]*([0-9A-Fa-f]{24})(?:[ \t]*/\*[^*]*\*/)?[ \t]*=[ \t]*\{[ \t]*\n?[ \t]*isa = PBXNativeTarget;`)
 	targets := []pbxNativeTarget{}
-	for _, match := range isa.FindAllStringSubmatch(content, -1) {
+	for _, match := range pbxNativeTargetDefinition.FindAllStringSubmatch(content, -1) {
 		id := match[1]
 		open, end, ok := pbxObjectRange(content, id)
 		if !ok {
@@ -195,7 +202,7 @@ func parsePBXNativeTargets(content string, configuration string) ([]pbxNativeTar
 				target.DefaultConfiguration = pbxTopLevelValue(listBody, "defaultConfigurationName")
 				configs := regexp.MustCompile(`buildConfigurations = \(([^)]*)\)`).FindStringSubmatch(listBody)
 				if configs != nil {
-					for _, configID := range regexp.MustCompile(`([0-9A-Fa-f]{24})`).FindAllString(configs[1], -1) {
+					for _, configID := range pbxObjectIDToken.FindAllString(configs[1], -1) {
 						if configOpen, configEnd, ok := pbxObjectRange(content, configID); ok {
 							name := pbxTopLevelValue(content[configOpen+1:configEnd-1], "name")
 							target.Configurations[name] = configID
