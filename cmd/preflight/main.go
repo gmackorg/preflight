@@ -10991,7 +10991,7 @@ func buildAndInstallIOSSimulatorApp(
 	}
 	flushBuild()
 
-	appPath, err := findBuiltSimulatorAppForConfiguration(derivedData, configuration)
+	appPath, err := findBuiltSimulatorAppForScheme(derivedData, configuration, scheme)
 	if err != nil {
 		return err
 	}
@@ -11032,15 +11032,45 @@ func findBuiltSimulatorApp(derivedDataPath string) (string, error) {
 }
 
 func findBuiltSimulatorAppForConfiguration(derivedDataPath string, configuration string) (string, error) {
+	return findBuiltSimulatorAppForScheme(derivedDataPath, configuration, "")
+}
+
+// findBuiltSimulatorAppForScheme returns the .app the scheme just built. The
+// products folder outlives renames: after an app's scheme changed from
+// FamilyHousePreview to FamilyTouchPreview, the old FamilyHousePreview.app
+// stayed beside the new one, sorted first, and was installed in its place.
+// The launch then asked for the new bundle ID, which was not installed, and
+// failed with FBSOpenApplicationServiceErrorDomain code 4 on every run.
+// So prefer <scheme>.app, else the most recently built .app.
+func findBuiltSimulatorAppForScheme(derivedDataPath string, configuration string, scheme string) (string, error) {
 	productsDir := filepath.Join(derivedDataPath, "Build", "Products", configuration+"-iphonesimulator")
 	entries, err := os.ReadDir(productsDir)
 	if err != nil {
 		return "", fmt.Errorf("read build products %s: %w", productsDir, err)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() && strings.HasSuffix(entry.Name(), ".app") {
-			return filepath.Join(productsDir, entry.Name()), nil
+	if scheme = strings.TrimSpace(scheme); scheme != "" {
+		named := filepath.Join(productsDir, scheme+".app")
+		if info, err := os.Stat(named); err == nil && info.IsDir() {
+			return named, nil
 		}
+	}
+	newest := ""
+	var newestTime time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".app") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if newest == "" || info.ModTime().After(newestTime) {
+			newest = filepath.Join(productsDir, entry.Name())
+			newestTime = info.ModTime()
+		}
+	}
+	if newest != "" {
+		return newest, nil
 	}
 	return "", fmt.Errorf("no .app under %s after xcodebuild", productsDir)
 }
