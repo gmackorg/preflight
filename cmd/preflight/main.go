@@ -15961,23 +15961,32 @@ type cliReleaseStageResult struct {
 	Evidence      map[string]string `json:"evidence"`
 }
 
+type cliAppVariant struct {
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Status               string `json:"status"`
+	BundleID             string `json:"bundleId,omitempty"`
+	AndroidApplicationID string `json:"androidApplicationId,omitempty"`
+}
+
 type cliFleetReleaseRow struct {
-	AppID                 string `json:"appId"`
-	Slug                  string `json:"slug"`
-	Name                  string `json:"name"`
-	Platform              string `json:"platform"`
-	CurrentStage          string `json:"currentStage"`
-	NextStage             string `json:"nextStage"`
-	NextOwner             string `json:"nextOwner"`
-	BlockerReason         string `json:"blockerReason"`
-	TestflightState       string `json:"testflightState"`
-	StoreSubmissionStatus string `json:"storeSubmissionStatus"`
-	LatestStoreBuildID    string `json:"latestStoreBuildId"`
-	LastAscSyncAt         string `json:"lastAscSyncAt"`
-	EASProjectID          string `json:"easProjectId"`
-	GithubRepoURL         string `json:"githubRepoUrl"`
-	Submittable           bool   `json:"submittable"`
-	SubmitBlockerReason   string `json:"submitBlockerReason"`
+	Variants              []cliAppVariant `json:"variants,omitempty"`
+	AppID                 string          `json:"appId"`
+	Slug                  string          `json:"slug"`
+	Name                  string          `json:"name"`
+	Platform              string          `json:"platform"`
+	CurrentStage          string          `json:"currentStage"`
+	NextStage             string          `json:"nextStage"`
+	NextOwner             string          `json:"nextOwner"`
+	BlockerReason         string          `json:"blockerReason"`
+	TestflightState       string          `json:"testflightState"`
+	StoreSubmissionStatus string          `json:"storeSubmissionStatus"`
+	LatestStoreBuildID    string          `json:"latestStoreBuildId"`
+	LastAscSyncAt         string          `json:"lastAscSyncAt"`
+	EASProjectID          string          `json:"easProjectId"`
+	GithubRepoURL         string          `json:"githubRepoUrl"`
+	Submittable           bool            `json:"submittable"`
+	SubmitBlockerReason   string          `json:"submitBlockerReason"`
 }
 
 type cliAppReleaseStatus struct {
@@ -16199,24 +16208,31 @@ func resolveReleaseAppID(client *http.Client, options releaseStatusCLIOptions, r
 		return "", err
 	}
 	lowered := strings.ToLower(trimmed)
-	var matches []cliFleetReleaseRow
+	var matches, variantNames []string
 	for _, row := range rows {
 		if row.AppID == trimmed {
 			return row.AppID, nil
 		}
 		if strings.ToLower(row.Slug) == lowered || strings.ToLower(row.Name) == lowered {
-			matches = append(matches, row)
+			matches = append(matches, row.AppID)
 		}
+		for _, variant := range row.Variants {
+			if variant.ID == trimmed {
+				return variant.ID, nil
+			}
+			if strings.EqualFold(variant.Name, trimmed) {
+				variantNames = append(variantNames, variant.ID)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		matches = variantNames
 	}
 	if len(matches) == 1 {
-		return matches[0].AppID, nil
+		return matches[0], nil
 	}
 	if len(matches) > 1 {
-		ids := make([]string, 0, len(matches))
-		for _, match := range matches {
-			ids = append(ids, match.AppID)
-		}
-		return "", fmt.Errorf("app reference %q is ambiguous: %s", ref, strings.Join(ids, ", "))
+		return "", fmt.Errorf("app reference %q is ambiguous: %s", ref, strings.Join(matches, ", "))
 	}
 	return "", fmt.Errorf("no app matches %q (try `preflight apps list`)", ref)
 }
