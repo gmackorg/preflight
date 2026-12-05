@@ -11657,7 +11657,7 @@ func openExpoDevelopmentClient(logFile *os.File, options runnerOnceOptions, plat
 		if !strings.HasPrefix(providerIdentity, "emulator-") || !androidPreviewPackagePattern.MatchString(packageID) {
 			return fmt.Errorf("packaged Android preview requires an emulator and bound package")
 		}
-		return runAndroidPreviewADB(logFile, options, cancellationCheck, "Status: ok", "-s", providerIdentity, "shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", packageID)
+		return launchAndroidPreview(logFile, options, cancellationCheck, providerIdentity, packageID)
 	}
 	if isPackagedIOSSimulatorJob(job) {
 		bundleID := strings.TrimSpace(job.Payload.SourceBinding.IOSBundleID)
