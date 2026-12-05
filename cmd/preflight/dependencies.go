@@ -161,9 +161,10 @@ func reportDepsSnapshot(client *http.Client, appID string, snap *depSnapshot) er
 }
 
 // depsSweepReport snapshots every Expo app under root and POSTs each to its
-// fleet app's dependencies route, mapping checkout→app-id exactly like the
-// doctor sweep (Expo projectId → expo slug → repo dir name → git remote →
-// opt-in expo-config resolve). Backfills pf_app_dependency_snapshot fleet-wide.
+// fleet app's dependencies route, mapping checkout→app-id by Expo projectId →
+// expo slug → repo dir name → git remote → opt-in expo-config resolve. (The
+// doctor --report sweep now matches remote first and posts once per app; see
+// doctor_report.go.) Backfills pf_app_dependency_snapshot fleet-wide.
 func depsSweepReport(client *http.Client, root string, resolveConfig bool, stdout, stderr io.Writer) int {
 	apiURL, token := preflightAPIConfig()
 	if apiURL == "" || token == "" {
