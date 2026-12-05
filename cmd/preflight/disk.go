@@ -18,6 +18,7 @@ package main
 // keeping them in one command is what makes the answer get looked at.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -289,6 +290,11 @@ func pnpmStorePruneFloorGb() uint64 {
 	return floor
 }
 
+// pnpmStorePruneTimeout bounds a reclaim's store prune. On 2026-12-05 one ran
+// for almost 6 hours on gmacko-mini under heavy load, holding a runner agent the
+// whole time and deleting store files under installs that were running.
+var pnpmStorePruneTimeout = 30 * time.Minute
+
 // prunePnpmStore drops unreferenced packages from the shared pnpm store.
 // Reported 12.8GB reclaimed on labtop, versus 0 from the DerivedData sweep.
 func prunePnpmStore(dryRun bool, stdout io.Writer, stderr io.Writer) bool {
@@ -300,8 +306,16 @@ func prunePnpmStore(dryRun bool, stdout io.Writer, stderr io.Writer) bool {
 		return false
 	}
 	fmt.Fprintln(stdout, "pruning the pnpm store…")
-	cmd := exec.Command("pnpm", "store", "prune")
+	ctx, cancel := context.WithTimeout(context.Background(), pnpmStorePruneTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pnpm", "store", "prune")
+	// A child that keeps the output pipe open must not hold the reclaim past the limit.
+	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		fmt.Fprintf(stderr, "pnpm store prune: stopped after %s\n", pnpmStorePruneTimeout)
+		return false
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pnpm store prune: %v\n", err)
 		return false
