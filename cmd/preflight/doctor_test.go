@@ -71,14 +71,63 @@ exec node -p 'JSON.stringify(require("./app.config.js"))'
 func TestDoctorUnresolvedDynamicConfig(t *testing.T) {
 	app := t.TempDir()
 	writeDoctorFile(t, app, "app.config.js", `module.exports = require("./base");`)
-	npx := writeFakeExecutable(t, "npx", "#!/bin/sh\nexit 1\n")
+	npx := writeFakeExecutable(t, "npx", "#!/bin/sh\necho \"Error: Cannot find module './base'\" >&2\nexit 1\n")
 	t.Setenv("PATH", filepath.Dir(npx)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PREFLIGHT_FORCE_EXPO_CONFIG_CLI", "1")
 	if got := checkAppConfig(app); len(got) != 1 || got[0].Severity != doctorWarn {
 		t.Fatalf("failed resolution should report an unverified identity, got %+v", got)
 	}
-	if got := doctorFastChecks(app); len(got) == 0 || got[0].Severity != doctorWarn {
-		t.Fatalf("the static fleet scan should report an unverified identity, got %+v", got)
+	got := doctorFastChecks(app)
+	if len(got) == 0 || got[0].Severity != doctorWarn {
+		t.Fatalf("the fleet scan should report an unverified identity when evaluation fails, got %+v", got)
+	}
+	if !strings.Contains(got[0].Message, "Could not evaluate app.config.js") ||
+		!strings.Contains(got[0].Detail, "Cannot find module './base'") {
+		t.Fatalf("the fleet scan should say evaluation failed and why, got %+v", got[0])
+	}
+}
+
+func TestDoctorFleetScanEvaluatesDynamicConfig(t *testing.T) {
+	app := t.TempDir()
+	writeDoctorFile(t, app, "app.config.js", `
+const getBundleId = () => "com.example." + (process.env.APP_VARIANT || "app");
+module.exports = {ios: {bundleIdentifier: getBundleId()}};
+`)
+	npx := writeFakeExecutable(t, "npx", `#!/bin/sh
+[ "$*" = 'expo config --json --type public' ] || exit 1
+exec node -p 'JSON.stringify(require("./app.config.js"))'
+`)
+	t.Setenv("PATH", filepath.Dir(npx)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PREFLIGHT_FORCE_EXPO_CONFIG_CLI", "1")
+	got := doctorFastChecks(app)
+	if len(got) == 0 || got[0].Check != "app-config" || got[0].Severity != doctorOK {
+		t.Fatalf("the fleet scan should evaluate a computed bundle ID to ok, got %+v", got)
+	}
+}
+
+func TestDoctorFleetScanStaticConfigSkipsEvaluation(t *testing.T) {
+	app := t.TempDir()
+	writeDoctorFile(t, app, "app.config.ts", `export default { ios: { bundleIdentifier: "com.example.app" } }`)
+	npx := writeFakeExecutable(t, "npx", "#!/bin/sh\nexit 1\n")
+	t.Setenv("PATH", filepath.Dir(npx)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PREFLIGHT_FORCE_EXPO_CONFIG_CLI", "1")
+	if got := checkAppConfigFleet(app); len(got) != 1 || got[0].Severity != doctorOK {
+		t.Fatalf("a literal bundle ID should settle the fleet scan without expo config, got %+v", got)
+	}
+}
+
+func TestDoctorDynamicConfigWithoutDependencies(t *testing.T) {
+	app := t.TempDir()
+	writeDoctorFile(t, app, "app.config.ts", `export default { ios: { bundleIdentifier: getBundleId() } }`)
+	t.Setenv("PREFLIGHT_FORCE_EXPO_CONFIG_CLI", "")
+	for name, check := range map[string]func(string) []doctorFinding{
+		"checkAppConfig": checkAppConfig, "checkAppConfigFleet": checkAppConfigFleet,
+	} {
+		got := check(app)
+		if len(got) != 1 || got[0].Severity != doctorWarn ||
+			!strings.Contains(got[0].Message, "no installed dependencies") {
+			t.Fatalf("%s should warn that dependencies are missing, got %+v", name, got)
+		}
 	}
 }
 

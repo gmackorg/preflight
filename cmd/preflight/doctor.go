@@ -158,11 +158,24 @@ func doctorWorstSeverity(findings []doctorFinding) doctorSeverity {
 // exist and name the native app: ios.bundleIdentifier and/or android.package.
 // Store builds read both from here; build settings live in Preflight build
 // profiles (`preflight build-profiles`), not in the checkout.
+//
+// A dynamic app.config.ts/js is evaluated with `expo config` when the app's
+// dependencies are installed, so a computed bundle ID (getBundleId(), a
+// variant table) is checked for real rather than guessed from the source.
 func checkAppConfig(appDir string) []doctorFinding {
+	return inspectAppConfig(appDir, false)
+}
+
+// checkAppConfigFleet is checkAppConfig for the fleet sweep (`--all`, and
+// `--all --report`, which feeds the build-health badge). A dynamic config that
+// spells its identifiers out as string literals is settled by the static parse
+// without spawning node; only configs that compute them pay for an
+// `expo config` call.
+func checkAppConfigFleet(appDir string) []doctorFinding {
 	return inspectAppConfig(appDir, true)
 }
 
-func inspectAppConfig(appDir string, evaluateDynamic bool) []doctorFinding {
+func inspectAppConfig(appDir string, staticFirst bool) []doctorFinding {
 	configPath := expoConfigPath(appDir)
 	if configPath == "" {
 		return []doctorFinding{{
@@ -171,29 +184,38 @@ func inspectAppConfig(appDir string, evaluateDynamic bool) []doctorFinding {
 		}}
 	}
 	name := filepath.Base(configPath)
-	dynamic := name != "app.json"
-	resolved := !dynamic
-	var identity expoAppIdentity
-	if dynamic && evaluateDynamic && shouldUseExpoConfigCLI(appDir) {
-		config, ok := resolveExpoConfigWithExpoCLI(appDir, nil)
-		if !ok {
-			return []doctorFinding{{
-				Check: "app-config", Severity: doctorWarn,
-				Message: fmt.Sprintf("Could not evaluate %s. Run expo config --type public from the app directory to inspect the error.", name),
-			}}
-		}
-		identity = expoIdentityFromConfig(config)
-		resolved = true
-	} else {
-		identity = readExpoAppIdentity(appDir)
+	if name == "app.json" {
+		return appConfigIdentityFinding(name, readExpoAppIdentity(appDir))
 	}
-	if identity.iosBundleID == "" && identity.androidPackage == "" {
-		if !resolved {
-			return []doctorFinding{{
-				Check: "app-config", Severity: doctorWarn,
-				Message: fmt.Sprintf("Native identifiers in %s need evaluation. Install the app dependencies and run preflight apps doctor --path <app-dir>.", name),
-			}}
+	canEvaluate := shouldUseExpoConfigCLI(appDir)
+	if staticFirst || !canEvaluate {
+		if identity := readExpoAppIdentity(appDir); hasNativeIdentity(identity) {
+			return appConfigIdentityFinding(name, identity)
 		}
+	}
+	if !canEvaluate {
+		return []doctorFinding{{
+			Check: "app-config", Severity: doctorWarn,
+			Message: fmt.Sprintf("Could not check the native identifiers: %s computes them, and this checkout has no installed dependencies (no node_modules/.bin/expo) to evaluate it with. Install the app's dependencies and re-run the doctor.", name),
+		}}
+	}
+	config, err := evaluateExpoConfigWithExpoCLI(appDir, nil)
+	if err != nil {
+		return []doctorFinding{{
+			Check: "app-config", Severity: doctorWarn,
+			Message: fmt.Sprintf("Could not evaluate %s. Run npx expo config --type public from the app directory to see the full error.", name),
+			Detail:  err.Error(),
+		}}
+	}
+	return appConfigIdentityFinding(name, expoIdentityFromConfig(config))
+}
+
+func hasNativeIdentity(identity expoAppIdentity) bool {
+	return identity.iosBundleID != "" || identity.androidPackage != ""
+}
+
+func appConfigIdentityFinding(name string, identity expoAppIdentity) []doctorFinding {
+	if !hasNativeIdentity(identity) {
 		return []doctorFinding{{
 			Check: "app-config", Severity: doctorBroken,
 			Message: fmt.Sprintf("%s sets neither ios.bundleIdentifier nor android.package", name),
@@ -259,9 +281,10 @@ func runDoctorChecks(appDir string) []doctorFinding {
 // doctorFastChecks runs only the cheap, side-effect-free checks — used by the
 // fleet sweep so it stays fast and never shells out to pnpm across every app.
 // The full lockfile probe (which regenerates the lockfile) is deep-mode only,
-// reachable per app via `apps doctor --path`.
+// reachable per app via `apps doctor --path`. The one process it may start is a
+// read-only `expo config` for an app config that computes its identifiers.
 func doctorFastChecks(appDir string) []doctorFinding {
-	f := inspectAppConfig(appDir, false)
+	f := checkAppConfigFleet(appDir)
 	f = append(f, checkConfigPoison(appDir)...)
 	f = append(f, checkExpoSDKAlign(appDir)...)
 	if root := findUp(appDir, "pnpm-lock.yaml"); root != "" {

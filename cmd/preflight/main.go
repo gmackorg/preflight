@@ -15314,6 +15314,14 @@ func resolveExpoConfigWithExpoCLI(appDir string, env map[string]string) (map[str
 	if !shouldUseExpoConfigCLI(appDir) {
 		return nil, false
 	}
+	config, err := evaluateExpoConfigWithExpoCLI(appDir, env)
+	return config, err == nil
+}
+
+// evaluateExpoConfigWithExpoCLI runs `expo config` in appDir and returns the
+// evaluated public config. On failure the error carries expo's own reason (the
+// first error line it printed) so callers can say why evaluation failed.
+func evaluateExpoConfigWithExpoCLI(appDir string, env map[string]string) (map[string]any, error) {
 	command := exec.Command("npx", "expo", "config", "--json", "--type", "public")
 	command.Dir = appDir
 	command.Env = expoConfigCommandEnv(os.Environ(), env)
@@ -15322,13 +15330,33 @@ func resolveExpoConfigWithExpoCLI(appDir string, env map[string]string) (map[str
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := runCommandWithTimeout(command, expoConfigTimeout()); err != nil {
-		return nil, false
+		if reason := expoConfigErrorReason(stderr.String()); reason != "" {
+			return nil, fmt.Errorf("%w: %s", err, reason)
+		}
+		return nil, err
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &decoded); err != nil {
-		return nil, false
+		return nil, fmt.Errorf("expo config did not print a JSON config: %w", err)
 	}
-	return normalizeExpoConfigRecord(decoded), true
+	return normalizeExpoConfigRecord(decoded), nil
+}
+
+// expoConfigErrorReason picks the most useful line of expo's stderr: the first
+// line that names an error, else the last non-empty line, capped for display.
+func expoConfigErrorReason(stderr string) string {
+	var last string
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "Error") {
+			return truncate(line, 240)
+		}
+		last = line
+	}
+	return truncate(last, 240)
 }
 
 func shouldUseExpoConfigCLI(appDir string) bool {
