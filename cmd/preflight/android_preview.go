@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 type androidPreviewOutput struct {
@@ -156,9 +158,61 @@ func verifyAndroidPreviewPackage(logFile *os.File, apk, packageID string, cancel
 	return nil
 }
 
+// errAndroidLauncherUnresolved marks an `am start` that installed fine but could
+// not resolve the launcher activity yet.
+var errAndroidLauncherUnresolved = errors.New("Android preview launcher activity not resolvable")
+
+// androidLauncherResolveWait is how long a packaged preview launch keeps
+// retrying while Android cannot resolve the installed app's launcher. A Simlock
+// "full" lease boots the emulator with -wipe-data, and until the first user's
+// credential-encrypted storage unlocks, apps that are not direct-boot aware are
+// invisible to `am start` ("unable to resolve Intent") even though the install
+// already reported Success.
+var androidLauncherResolveWait = 90 * time.Second
+
+var androidLauncherResolveRetryInterval = 3 * time.Second
+
 func runAndroidPreviewADB(logFile *os.File, options runnerOnceOptions, cancellationCheck func() (bool, error), expected string, args ...string) error {
+	_, err := runAndroidPreviewADBOutput(logFile, options, cancellationCheck, expected, args...)
+	return err
+}
+
+// launchAndroidPreview starts the bound package's launcher activity, retrying
+// while the activity cannot be resolved, and logs the device's package and user
+// state when it gives up so the failure explains itself.
+func launchAndroidPreview(logFile *os.File, options runnerOnceOptions, cancellationCheck func() (bool, error), serial, packageID string) error {
+	deadline := time.Now().Add(androidLauncherResolveWait)
+	for {
+		_, err := runAndroidPreviewADBOutput(logFile, options, cancellationCheck, "Status: ok", "-s", serial, "shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", packageID)
+		if err == nil || !errors.Is(err, errAndroidLauncherUnresolved) {
+			return err
+		}
+		if !time.Now().Add(androidLauncherResolveRetryInterval).Before(deadline) {
+			fmt.Fprintf(logFile, "launcher for %s still unresolved after %s; device state follows\n", packageID, androidLauncherResolveWait)
+			for _, diag := range [][]string{
+				{"shell", "pm", "list", "users"},
+				{"shell", "am", "get-current-user"},
+				{"shell", "getprop", "sys.user.0.ce_available"},
+				{"shell", "pm", "path", packageID},
+				{"shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", packageID},
+			} {
+				_, _ = runAndroidPreviewADBOutput(logFile, options, cancellationCheck, "", append([]string{"-s", serial}, diag...)...)
+			}
+			return err
+		}
+		if cancellationCheck != nil {
+			if cancelled, cancelErr := cancellationCheck(); cancelErr == nil && cancelled {
+				return fmt.Errorf("job cancelled while waiting for the Android launcher")
+			}
+		}
+		fmt.Fprintf(logFile, "launcher for %s not resolvable yet; retrying in %s\n", packageID, androidLauncherResolveRetryInterval)
+		time.Sleep(androidLauncherResolveRetryInterval)
+	}
+}
+
+func runAndroidPreviewADBOutput(logFile *os.File, options runnerOnceOptions, cancellationCheck func() (bool, error), expected string, args ...string) (string, error) {
 	if strings.TrimSpace(options.adbPath) == "" {
-		return fmt.Errorf("packaged Android preview requires adb")
+		return "", fmt.Errorf("packaged Android preview requires adb")
 	}
 	fmt.Fprintf(logFile, "$ %s %s\n", options.adbPath, strings.Join(args, " "))
 	command := exec.Command(options.adbPath, args...)
@@ -167,14 +221,24 @@ func runAndroidPreviewADB(logFile *os.File, options runnerOnceOptions, cancellat
 	err := runCommandWithTimeoutAndCancellation(command, androidDevelopmentOpenTimeout(), cancellationCheck, runnerPollInterval())
 	flush()
 	if err != nil {
-		return err
+		return output.String(), err
 	}
-	for _, line := range strings.Split(output.String(), "\n") {
+	if expected == "" {
+		return output.String(), nil
+	}
+	if strings.Contains(output.String(), "unable to resolve Intent") {
+		return output.String(), errAndroidLauncherUnresolved
+	}
+	return output.String(), confirmAndroidPreviewADB(output.String(), expected)
+}
+
+func confirmAndroidPreviewADB(output, expected string) error {
+	for _, line := range strings.Split(output, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "Error:") || strings.Contains(line, "Failure [") {
 			return fmt.Errorf("Android preview adb refused operation")
 		}
 	}
-	for _, line := range strings.Split(output.String(), "\n") {
+	for _, line := range strings.Split(output, "\n") {
 		if strings.TrimSpace(line) == expected {
 			return nil
 		}

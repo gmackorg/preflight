@@ -62,6 +62,9 @@ type simlockRunnerLease struct {
 	target *simulatorTarget
 }
 
+// xcodeVersionTimeout bounds the Xcode version check before an isolated iOS lease.
+var xcodeVersionTimeout = 2 * time.Minute
+
 func simlockDeviceJob(job apiRunnerJob) bool {
 	if job.Payload.TargetClass == "device" || job.Payload.DeviceProvider == "cloud" || isPhysicalIOSDeviceDiscovery(job) {
 		return false
@@ -558,7 +561,10 @@ func (lease *simlockRunnerLease) configure(options *runnerOnceOptions) (func(), 
 			if err != nil {
 				return nil, err
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// `xcodebuild -version` is instant on an idle Mac but took over 10s
+			// on a build host at load 80-500 (2026-12-05), and the kill failed
+			// the whole job as simlock_lease_unavailable.
+			ctx, cancel := context.WithTimeout(context.Background(), xcodeVersionTimeout)
 			defer cancel()
 			version, err := exec.CommandContext(ctx, realBuild, "-version").Output()
 			var major int
