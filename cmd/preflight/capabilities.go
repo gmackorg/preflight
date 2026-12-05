@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Tools a runner may advertise. Membership is decided per host by
@@ -155,6 +156,47 @@ var adapterRequirements = map[string]string{
 	"xcode.archive":              "ios",
 	"xcrun.altool":               "ios",
 	"android.sdk":                "android",
+}
+
+// androidEmulatorsDisabled reports whether this host opted out of Android
+// emulator work with PREFLIGHT_NO_ANDROID_EMULATORS=1.
+//
+// labnuc builds Android but has no emulators and no Simlock. Because it
+// advertised adb, the control plane let it claim device.discover. It reported 0
+// targets and failed, three times per job, which spent the job's attempts
+// before labtop could take it ("Runner job lease expired and max attempts were
+// exhausted").
+func androidEmulatorsDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PREFLIGHT_NO_ANDROID_EMULATORS"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// androidEmulatorCapabilities are what the control plane treats as "can run an
+// Android emulator". It aliases adb to all of the adapters, so adb goes too.
+var androidEmulatorCapabilities = map[string]bool{
+	"adb":                        true,
+	"emulator":                   true,
+	"android.emulator":           true,
+	"android.emulator.discovery": true,
+	"android.emulator.install":   true,
+}
+
+// withoutAndroidEmulatorCapabilities drops emulator capabilities when the host
+// opted out, and returns the list unchanged otherwise.
+func withoutAndroidEmulatorCapabilities(values []string) []string {
+	if !androidEmulatorsDisabled() {
+		return values
+	}
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		if !androidEmulatorCapabilities[value] {
+			kept = append(kept, value)
+		}
+	}
+	return kept
 }
 
 // filterAdaptersForPlatforms drops adapters whose backing platform is absent.
