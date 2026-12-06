@@ -451,11 +451,13 @@ func doctorSweepFix(root string, commit, push bool, stdout, stderr io.Writer) in
 func runAppsDoctor(args []string, stdout io.Writer, stderr io.Writer, client *http.Client) int {
 	path, root, appID := "", "", ""
 	all, asJSON, doFix, doReport, expoDoctor := false, false, false, false, false
-	doCommit, doPush, resolveConfig := false, false, false
+	doCommit, doPush, resolveConfig, dryRun := false, false, false, false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--resolve-config":
 			resolveConfig = true
+		case "--dry-run":
+			dryRun = true
 		case "--commit":
 			doCommit = true
 		case "--push":
@@ -493,6 +495,8 @@ func runAppsDoctor(args []string, stdout io.Writer, stderr io.Writer, client *ht
 			fmt.Fprintln(stdout, "  preflight apps doctor --all --fix --push [--root <dir>]    fix every drifted app + open a PR each")
 			fmt.Fprintln(stdout, "  --fix applies safe repairs (lockfile, sentry); --commit lands them on a preflight/doctor-fix branch; --push pushes it + prints the PR URL.")
 			fmt.Fprintln(stdout, "  --report --app <app-id> posts the result to Preflight (surfaces on the fleet board).")
+			fmt.Fprintln(stdout, "  --all --report [--root <dir>] posts one verdict per fleet app: scratch copies are skipped, checkouts match by git remote first, and the best checkout of each app reports.")
+			fmt.Fprintln(stdout, "  --dry-run with --report prints the app mapping and verdicts without posting.")
 			fmt.Fprintln(stdout, "  --expo-doctor also runs `npx expo-doctor` (slower; single-app only).")
 			return 0
 		}
@@ -511,7 +515,7 @@ func runAppsDoctor(args []string, stdout io.Writer, stderr io.Writer, client *ht
 			return doctorSweepFix(absRoot, doCommit, doPush, stdout, stderr)
 		}
 		if doReport {
-			return doctorSweepReport(client, absRoot, resolveConfig, stdout, stderr)
+			return doctorSweepReport(client, absRoot, resolveConfig, dryRun, stdout, stderr)
 		}
 		return doctorSweep(absRoot, asJSON, stdout)
 	}
@@ -567,6 +571,8 @@ func runAppsDoctor(args []string, stdout io.Writer, stderr io.Writer, client *ht
 	if doReport {
 		if appID == "" {
 			fmt.Fprintln(stderr, "--report requires --app <app-id>")
+		} else if dryRun {
+			fmt.Fprintf(stdout, "\ndry run: would report build health for %s (%s)\n", appID, worst)
 		} else if err := reportBuildHealth(client, appID, findings); err != nil {
 			fmt.Fprintf(stderr, "report failed: %v\n", err)
 		} else {
@@ -664,106 +670,4 @@ func repoNameUnderRoot(root, appDir string) string {
 		return parts[0]
 	}
 	return ""
-}
-
-// doctorSweepReport runs the fast checks over every app under root and posts
-// each verdict to Preflight, mapping a checkout to a fleet app by its expo slug
-// (falling back to the repo dir name).
-func doctorSweepReport(client *http.Client, root string, resolveConfig bool, stdout, stderr io.Writer) int {
-	apiURL, token := preflightAPIConfig()
-	if apiURL == "" || token == "" {
-		fmt.Fprintln(stderr, "--report needs a Preflight API url/token (run `preflight config`)")
-		return 2
-	}
-	rows, err := fetchFleetReleaseRows(client, releaseStatusCLIOptions{
-		apiURL: apiURL, token: token, platform: "ios",
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "fetch fleet failed: %v\n", err)
-		return 1
-	}
-	byProject := map[string]string{}
-	bySlug := map[string]string{}
-	byName := map[string]string{}
-	byRepo := map[string]string{}
-	for _, r := range rows {
-		if r.EASProjectID != "" {
-			byProject[strings.ToLower(r.EASProjectID)] = r.AppID
-		}
-		if r.Slug != "" {
-			bySlug[strings.ToLower(r.Slug)] = r.AppID
-		}
-		if r.Name != "" {
-			byName[strings.ToLower(r.Name)] = r.AppID
-		}
-		if norm := normalizeGitRemote(r.GithubRepoURL); norm != "" {
-			byRepo[norm] = r.AppID
-		}
-	}
-
-	reported := 0
-	var unmatched []string
-	fmt.Fprintf(stdout, "Reporting build health — %s\n\n", root)
-	for _, ad := range findExpoAppDirs(root) {
-		rel, relErr := filepath.Rel(root, ad)
-		if relErr != nil {
-			rel = ad
-		}
-		appID := ""
-		if pid := extractEASProjectID(ad); pid != "" {
-			appID = byProject[pid] // canonical Expo project identity — most reliable
-		}
-		if appID == "" {
-			if slug := extractExpoSlug(ad); slug != "" {
-				appID = bySlug[strings.ToLower(slug)]
-			}
-		}
-		if appID == "" {
-			repo := strings.ToLower(repoNameUnderRoot(root, ad))
-			appID = firstNonEmpty(bySlug[repo], byName[repo])
-		}
-		if appID == "" && len(byRepo) > 0 {
-			// Durable identity for checkouts whose slug/projectId drifted from
-			// the fleet record: the git remote. Cheap + reliable, so try it
-			// before the expensive expo-config resolve. A checkout can have
-			// several remotes (origin + forge/gitea mirrors) — the fleet record
-			// may match any of them, so check them all.
-			for _, remote := range checkoutGitRemotes(ad) {
-				if norm := normalizeGitRemote(remote); norm != "" {
-					if appID = byRepo[norm]; appID != "" {
-						break
-					}
-				}
-			}
-		}
-		if appID == "" && resolveConfig && len(byProject) > 0 {
-			// Opt-in last resort for dynamic app.config (no static slug/projectId
-			// to regex): resolve the config with expo itself. Off by default —
-			// it shells out per unmatched app (slow), and the git-remote pass
-			// already catches every registered checkout. Enable with
-			// --resolve-config for a one-off deep match.
-			fmt.Fprintf(stdout, "  %-4s  %-42s → resolving via expo config…\n", "····", rel)
-			if pid, slug := resolveAppIdentityViaExpo(ad); pid != "" || slug != "" {
-				appID = firstNonEmpty(byProject[pid], bySlug[slug])
-			}
-		}
-		if appID == "" {
-			unmatched = append(unmatched, rel)
-			continue
-		}
-		findings := doctorFastChecks(ad)
-		if repErr := reportBuildHealth(client, appID, findings); repErr != nil {
-			fmt.Fprintf(stderr, "  %-42s report failed: %v\n", rel, repErr)
-			continue
-		}
-		reported++
-		fmt.Fprintf(stdout, "  %-4s  %-42s → %s\n",
-			doctorLabel(doctorWorstSeverity(findings)), rel, appID)
-	}
-	fmt.Fprintf(stdout, "\nreported %d apps; %d unmatched\n", reported, len(unmatched))
-	if len(unmatched) > 0 {
-		fmt.Fprintf(stdout, "unmatched (no fleet app by projectId/slug/name — template, clone, or unregistered checkout): %s\n",
-			strings.Join(unmatched, ", "))
-	}
-	return 0
 }
