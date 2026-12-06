@@ -10,7 +10,8 @@ import (
 )
 
 // fakeLaunchADB answers `am start` with "unable to resolve Intent" until the
-// counter file reaches failures, then with a successful start.
+// counter file reaches failures, then with a successful start. Like the real
+// adb on the farm, the unresolved start exits 1.
 func fakeLaunchADB(t *testing.T, failures int) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -22,6 +23,7 @@ case "$*" in
     if [ "$n" -le ` + strconv.Itoa(failures) + ` ]; then
       echo "Starting: Intent { act=android.intent.action.MAIN }"
       echo "Error: Activity not started, unable to resolve Intent { act=android.intent.action.MAIN }"
+      exit 1
     else
       echo "Status: ok"
     fi ;;

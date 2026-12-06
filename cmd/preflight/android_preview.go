@@ -220,14 +220,16 @@ func runAndroidPreviewADBOutput(logFile *os.File, options runnerOnceOptions, can
 	flush := attachRedactedCommandLog(command, io.MultiWriter(logFile, &output))
 	err := runCommandWithTimeoutAndCancellation(command, androidDevelopmentOpenTimeout(), cancellationCheck, runnerPollInterval())
 	flush()
+	// `am start` exits 1 when the launcher is unresolved, so check the output
+	// before the exit status or the caller never sees a retryable failure.
+	if expected != "" && strings.Contains(output.String(), "unable to resolve Intent") {
+		return output.String(), errAndroidLauncherUnresolved
+	}
 	if err != nil {
 		return output.String(), err
 	}
 	if expected == "" {
 		return output.String(), nil
-	}
-	if strings.Contains(output.String(), "unable to resolve Intent") {
-		return output.String(), errAndroidLauncherUnresolved
 	}
 	return output.String(), confirmAndroidPreviewADB(output.String(), expected)
 }

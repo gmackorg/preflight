@@ -5593,7 +5593,8 @@ func defaultRunnerCapabilities(hostMode string) map[string]any {
 	// toolchain until 2026-08-13.
 	platforms := detectedPlatforms()
 	adapters = append(adapters, detectStoreAdapters(defaultStoreToolProbe())...)
-	adapters = filterAdaptersForPlatforms(adapters, platforms)
+	adapters = withoutAndroidEmulatorCapabilities(filterAdaptersForPlatforms(adapters, platforms))
+	localTools = withoutAndroidEmulatorCapabilities(localTools)
 
 	return map[string]any{
 		"platforms":             platforms,
