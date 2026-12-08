@@ -13248,8 +13248,12 @@ func doPreflightJSONOnce(
 	var envelope struct {
 		Data  json.RawMessage `json:"data"`
 		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code       string `json:"code"`
+			Message    string `json:"message"`
+			NextAction string `json:"nextAction"`
+			Details    struct {
+				Problems []string `json:"problems"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -13266,9 +13270,11 @@ func doPreflightJSONOnce(
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		if envelope.Error != nil {
 			return nil, response.StatusCode, &preflightAPIError{
-				status:  response.StatusCode,
-				code:    envelope.Error.Code,
-				message: envelope.Error.Message,
+				status:     response.StatusCode,
+				code:       envelope.Error.Code,
+				message:    envelope.Error.Message,
+				nextAction: envelope.Error.NextAction,
+				problems:   envelope.Error.Details.Problems,
 			}
 		}
 		return nil, response.StatusCode, &preflightAPIError{status: response.StatusCode}
@@ -13287,6 +13293,11 @@ type preflightAPIError struct {
 	status  int
 	code    string
 	message string
+	// nextAction and problems are optional: routes that know what the user
+	// has to fix (e.g. App Store Connect rejecting a review submission over
+	// missing screenshots) send a readable list under error.details.problems.
+	nextAction string
+	problems   []string
 }
 
 func (e *preflightAPIError) Error() string {
@@ -13294,6 +13305,26 @@ func (e *preflightAPIError) Error() string {
 		return fmt.Sprintf("Preflight API returned HTTP %d (%s): %s", e.status, e.code, e.message)
 	}
 	return fmt.Sprintf("Preflight API returned HTTP %d", e.status)
+}
+
+// describePreflightError renders err for a person: the one-line error, then
+// any problems and next action the API attached, one per line, indented.
+func describePreflightError(err error) string {
+	var apiErr *preflightAPIError
+	if !errors.As(err, &apiErr) {
+		return err.Error()
+	}
+	var b strings.Builder
+	b.WriteString(err.Error())
+	for _, problem := range apiErr.problems {
+		b.WriteString("\n    - ")
+		b.WriteString(problem)
+	}
+	if apiErr.nextAction != "" {
+		b.WriteString("\n    next: ")
+		b.WriteString(apiErr.nextAction)
+	}
+	return b.String()
 }
 
 // jobLeaseLost reports whether err means this runner no longer holds the job's
@@ -16391,7 +16422,7 @@ func runAppsSubmitForReview(args []string, stdout io.Writer, stderr io.Writer, c
 		"requestedBy": "cli",
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "submit-for-review failed: %v\n", err)
+		fmt.Fprintf(stderr, "submit-for-review failed: %s\n", describePreflightError(err))
 		return 1
 	}
 	if options.jsonOut {
@@ -16470,7 +16501,7 @@ func runFleetSubmitForReview(options releaseStatusCLIOptions, fire bool, stdout 
 		endpoint := strings.TrimRight(options.apiURL, "/") +
 			"/api/preflight/v1/apps/" + url.PathEscape(r.AppID) + "/submit-for-review"
 		if _, err := postPreflightJSON(client, endpoint, options.token, map[string]any{"requestedBy": "cli-fleet"}); err != nil {
-			fmt.Fprintf(stderr, "  x %-30s %v\n", firstNonEmpty(r.Name, r.AppID), err)
+			fmt.Fprintf(stderr, "  x %-30s %s\n", firstNonEmpty(r.Name, r.AppID), describePreflightError(err))
 			failures++
 			continue
 		}
